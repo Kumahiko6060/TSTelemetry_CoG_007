@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>v4.2 Connection Fix</title>
+    <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
+    <style>
+        :root { --neon-blue: #00f2ff; --neon-green: #39ff14; --neon-red: #ff0055; --dark-bg: #030507; }
+        body { background-color: var(--dark-bg); color: #e0faff; font-family: 'Share Tech Mono', monospace; margin: 0; padding: 5px; overflow-x: hidden; }
+        #app { border: 2px solid #1a3a4a; border-radius: 12px; padding: 10px; min-height: 94vh; display: flex; flex-direction: column; justify-content: space-between; position: relative; }
+        #back-to-setup { position: absolute; top: 10px; right: 10px; background: rgba(255,255,255,0.1); border: 1px solid #2a4a5a; color: #88a; padding: 5px 10px; border-radius: 5px; font-size: 0.7rem; z-index: 100; cursor: pointer; }
+        .monitor { text-align: center; margin-top: 20px; }
+        .label { font-size: 0.8rem; color: #88a; letter-spacing: 2px; text-transform: uppercase; }
+        .true-val { font-size: 5.5rem; font-weight: bold; line-height: 1; margin: 5px 0; font-variant-numeric: tabular-nums; }
+        #true-h { color: var(--neon-green); text-shadow: 0 0 15px rgba(57, 255, 20, 0.4); }
+        #true-x { color: var(--neon-blue); text-shadow: 0 0 15px rgba(0, 242, 255, 0.4); }
+        .panel { background: #111; border: 1px solid #2a4a5a; padding: 12px; border-radius: 10px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+        input { width: 100%; background: #000; border: 1px solid #2a4a5a; color: var(--neon-green); font-size: 1.6rem; padding: 8px; box-sizing: border-box; text-align: center; border-radius: 6px; }
+        .btn-group { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 10px; }
+        .btn { padding: 18px 5px; font-weight: bold; font-size: 1rem; border-radius: 10px; border: none; cursor: pointer; text-transform: uppercase; }
+        .btn-se { width: 100%; background: var(--neon-blue); color: #000; margin-top: 8px; font-size: 1.2rem; }
+        .btn-7 { width: 100%; background: #444; color: #fff; margin-top: 8px; font-size: 1.2rem; }
+        .btn-hold { background: var(--neon-red); color: #fff; }
+        .btn-calib { background: #aa8800; color: #fff; }
+        .btn-reset { background: #555; color: #eee; }
+        .hidden { display: none !important; }
+        .locked { color: #fff !important; text-shadow: 0 0 20px #fff !important; }
+    </style>
+</head>
+<body>
+    <div id="app">
+        <div id="back-to-setup" class="hidden">SETUP</div>
+        <div id="monitor-ui" class="monitor hidden">
+            <div class="label">True CoG Height</div>
+            <div id="true-h" class="true-val">0.000</div>
+            <div class="label">True CoG Long</div>
+            <div id="true-x" class="true-val">0.000</div>
+        </div>
+        <div id="setup-ui">
+            <div class="panel">
+                <input type="tel" id="linkID" value="7777" maxlength="4">
+                <div class="grid" style="margin-top:10px;">
+                    <div><label class="label">Mount Z</label><input type="number" id="mZ" value="1.75"></div>
+                    <div><label class="label">Mount X</label><input type="number" id="mX" value="0.80"></div>
+                </div>
+                <div class="grid">
+                    <div><label class="label">Initial H</label><input type="number" id="initH" value="0.50"></div>
+                    <div><label class="label">Initial X</label><input type="number" id="initX" value="0.95"></div>
+                </div>
+            </div>
+            <button id="seBtn" class="btn btn-se">1. SE 屋根配信開始</button>
+            <button id="sevenBtn" class="btn btn-7">2. 7 室内接続</button>
+        </div>
+        <div id="action-btns" class="btn-group hidden">
+            <button id="holdBtn" class="btn btn-hold">HOLD</button>
+            <button id="calibBtn" class="btn btn-calib">CALIB</button>
+            <button id="resetBtn" class="btn btn-reset">RESET</button>
+        </div>
+        <div id="status" style="text-align:center; color:var(--neon-blue); font-size:0.75rem; margin-top:10px;">READY</div>
+    </div>
+
+    <script>
+        let peer = null, conn = null, isLocked = false, isPhysicsStarted = false;
+        let cH = 0.5, cX = 0.95, offY = 0, offZ = 0;
+        const salt = "tsts-v42-";
+        
+        const ui = {
+            tH: document.getElementById('true-h'), tX: document.getElementById('true-x'),
+            status: document.getElementById('status'), setup: document.getElementById('setup-ui'),
+            monitor: document.getElementById('monitor-ui'), back: document.getElementById('back-to-setup'),
+            hold: document.getElementById('holdBtn'), calib: document.getElementById('calibBtn'),
+            reset: document.getElementById('resetBtn'), action: document.getElementById('action-btns')
+        };
+
+        function render(h, x, mZ, mX) {
+            if (isLocked) return;
+            ui.tH.innerText = (mZ - h).toFixed(3);
+            ui.tX.innerText = (mX - x).toFixed(3);
+        }
+
+        function toggleUI(showMonitor) {
+            ui.setup.classList.toggle('hidden', showMonitor);
+            ui.monitor.classList.toggle('hidden', !showMonitor);
+            ui.action.classList.toggle('hidden', !showMonitor);
+            ui.back.classList.toggle('hidden', !showMonitor);
+        }
+
+        ui.back.onclick = () => toggleUI(false);
+
+        ui.hold.onclick = () => {
+            isLocked = !isLocked;
+            ui.tH.classList.toggle('locked', isLocked);
+            ui.tX.classList.toggle('locked', isLocked);
+            ui.hold.innerText = isLocked ? "RESUME" : "HOLD";
+        };
+
+        ui.calib.onclick = () => {
+            ui.status.innerText = "COMMAND SENT...";
+            if (conn && conn.open) conn.send({ type: "CALIBRATE_NOW" });
+            else runCalibration();
+        };
+
+        function runCalibration() {
+            const once = (e) => {
+                offY = e.accelerationIncludingGravity.y || 0;
+                offZ = e.accelerationIncludingGravity.z || 0;
+                ui.status.innerText = "CALIB OK";
+                if (conn && conn.open) conn.send({ type: "CALIB_COMPLETE" });
+                window.removeEventListener('devicemotion', once);
+            };
+            window.addEventListener('devicemotion', once);
+        }
+
+        ui.reset.onclick = () => {
+            cH = parseFloat(document.getElementById('initH').value);
+            cX = parseFloat(document.getElementById('initX').value);
+            isLocked = false;
+            ui.status.innerText = "RESET DONE";
+        };
+
+        // 配信側 (SE)
+        document.getElementById('seBtn').onclick = async () => {
+            if (DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission();
+            
+            if (peer) { peer.destroy(); peer = null; }
+            
+            ui.status.innerText = "INITIALIZING SE...";
+            
+            setTimeout(() => {
+                const targetID = salt + document.getElementById('linkID').value;
+                peer = new Peer(targetID);
+                peer.on('open', (id) => { 
+                    ui.status.innerText = "ONLINE: " + id.replace(salt, ""); 
+                    toggleUI(true); 
+                    startPhysics(); 
+                });
+                peer.on('connection', (c) => {
+                    conn = c;
+                    ui.status.innerText = "7 LINKED";
+                    conn.on('data', (d) => { if (d.type === "CALIBRATE_NOW") runCalibration(); });
+                });
+                peer.on('error', (err) => { 
+                    console.error(err);
+                    ui.status.innerText = "SE ERROR: RE-TRYING...";
+                });
+            }, 500);
+        };
+
+        // 受信側 (7)
+        document.getElementById('sevenBtn').onclick = () => {
+            if (peer) { peer.destroy(); peer = null; }
+            
+            ui.status.innerText = "CONNECTING TO SE...";
+
+            setTimeout(() => {
+                peer = new Peer();
+                peer.on('open', () => {
+                    const target = salt + document.getElementById('linkID').value;
+                    const c = peer.connect(target);
+                    
+                    c.on('open', () => {
+                        conn = c;
+                        toggleUI(true);
+                        ui.status.innerText = "CONNECTED";
+                        c.on('data', (d) => {
+                            if (d.type === "CALIB_COMPLETE") ui.status.innerText = "CALIB OK: ROOF SYNCED!";
+                            else if (d.h) render(d.h, d.x, d.mZ, d.mX);
+                        });
+                    });
+
+                    c.on('error', (err) => {
+                        ui.status.innerText = "SE NOT FOUND";
+                    });
+                });
+                
+                peer.on('error', (err) => {
+                    console.error(err);
+                    ui.status.innerText = "7 PEER ERROR";
+                });
+            }, 500);
+        };
+
+        function startPhysics() {
+            if (isPhysicsStarted) return;
+            isPhysicsStarted = true;
+            cH = parseFloat(document.getElementById('initH').value);
+            cX = parseFloat(document.getElementById('initX').value);
+            window.addEventListener('devicemotion', (e) => {
+                const acc = e.accelerationIncludingGravity, rot = e.rotationRate;
+                if (!acc || !rot || isLocked || ui.monitor.classList.contains('hidden')) return;
+                const mZ = parseFloat(document.getElementById('mZ').value), mX = parseFloat(document.getElementById('mX').value);
+                const roll = (rot.alpha || 0) * (Math.PI / 180), pitch = (rot.beta || 0) * (Math.PI / 180);
+                const rAccY = Math.abs(acc.y - offY), rAccZ = acc.z - offZ;
+                if (Math.abs(roll) > 0.1) cH += (mZ - (rAccY / (Math.abs(roll) + 0.05)) * 0.12 - cH) * 0.025;
+                if (Math.abs(pitch) > 0.1) cX += (mX - (rAccZ / (Math.abs(pitch) + 0.05)) * 0.08 - cX) * 0.025;
+                const data = { h: cH.toFixed(3), x: cX.toFixed(3), mZ: mZ, mX: mX };
+                render(data.h, data.x, data.mZ, data.mX);
+                if (conn && conn.open) conn.send(data);
+            });
+        }
+    </script>
+</body>
+</html>
